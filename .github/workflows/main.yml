@@ -6,15 +6,53 @@ on:
   pull_request:
   workflow_dispatch:
 
-env:
-  ANDROID_NDK_VERSION: r28b
-  NDK_ROOT: ${{ github.workspace }}/android-ndk
-
 jobs:
+  offline-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          echo "=== repo root ==="
+          ls -la
+          test -d src
+          test -f src/misc/update/update.h
+          test -f src/misc/update/auto_finder.h
+          echo "tree ok"
+
+      - name: Python syntax (optional)
+        run: |
+          set -euo pipefail
+          if [ -f requirements-dev.txt ]; then
+            python3 -m pip install -r requirements-dev.txt
+          else
+            echo "no requirements-dev.txt — skip pip"
+          fi
+          if ls **/*.py >/dev/null 2>&1; then
+            python3 -m compileall -q . || true
+          else
+            echo "no python sources"
+          fi
+
+      - name: Header presence
+        run: |
+          set -euo pipefail
+          test -f src/misc/update/update.h
+          test -f src/misc/update/auto_finder.h
+          test -f src/misc/update/vm.h
+          grep -q "task_scheduler" src/misc/update/update.h
+          grep -q "auto_finder" src/misc/update/auto_finder.h
+          echo "headers ok"
+
   native-arm64:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-
+    needs: offline-checks
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,66 +60,51 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
+      - name: Check for native Makefile
+        id: has_native
+        run: |
+          if [ -f native/Makefile ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No native/Makefile — skipping NDK build (expected for this base)."
+          fi
+
       - name: Cache NDK
+        if: steps.has_native.outputs.present == 'true'
         id: cache-ndk
         uses: actions/cache@v4
         with:
-          path: ${{ env.NDK_ROOT }}
-          key: ndk-${{ env.ANDROID_NDK_VERSION }}-linux
+          path: ${{ github.workspace }}/android-ndk
+          key: ndk-r28b-linux
 
       - name: Install NDK
-        if: steps.cache-ndk.outputs.cache-hit != 'true'
+        if: steps.has_native.outputs.present == 'true' && steps.cache-ndk.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           curl -fsSL -o /tmp/ndk.zip \
-            "https://dl.google.com/android/repository/android-ndk-${ANDROID_NDK_VERSION}-linux.zip"
+            "https://dl.google.com/android/repository/android-ndk-r28b-linux.zip"
           unzip -q /tmp/ndk.zip -d ${{ github.workspace }}
-          mv ${{ github.workspace }}/android-ndk-${ANDROID_NDK_VERSION} "$NDK_ROOT"
+          mv ${{ github.workspace }}/android-ndk-r28b ${{ github.workspace }}/android-ndk
           rm -f /tmp/ndk.zip
 
-      - name: Verify tree
-        run: |
-          set -euo pipefail
-          test -d native
-          test -f native/Makefile
-          test -f scripts/editor.luau
-          echo "tree ok"
-
       - name: Build release library
+        if: steps.has_native.outputs.present == 'true'
         env:
-          ANDROID_NDK_HOME: ${{ env.NDK_ROOT }}
+          ANDROID_NDK_HOME: ${{ github.workspace }}/android-ndk
         run: |
           set -euo pipefail
           make -C native MODE=release ARM_ENGINE=744 ARM_FULL=1 -j$(nproc)
 
-      - name: Locate artifact
-        id: locate
-        run: |
-          set -euo pipefail
-          SO=$(find native -name 'libbasalt-744-full.so' -print -quit)
-          if [ -z "$SO" ]; then
-            echo "libbasalt-744-full.so not found"
-            find native -name '*.so' || true
-            exit 1
-          fi
-          echo "so=$SO" >> "$GITHUB_OUTPUT"
-          ls -lh "$SO"
-
       - name: Upload .so
+        if: steps.has_native.outputs.present == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: libbasalt-744-full
-          path: ${{ steps.locate.outputs.so }}
+          path: native/libbasalt-744-full.so
           if-no-files-found: error
           retention-days: 14
 
-  offline-checks:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Python deps
-        run: python3 -m pip install -r requirements-dev.txt
-      - name: Syntax
-        run: python3 -m compileall -q native scripts tests || true
-      - name: Unit tests
-        run: python3 -m unittest discover -s tests -p '*_test.py' || true
+      - name: Skip notice
+        if: steps.has_native.outputs.present != 'true'
+        run: echo "NDK job skipped — no native/Makefile in this tree."

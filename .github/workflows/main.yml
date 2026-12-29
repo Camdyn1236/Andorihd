@@ -6,118 +6,83 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  ANDROID_NDK_VERSION: r28b
+  NDK_ROOT: ${{ github.workspace }}/android-ndk
+  ANDROID_ABI: arm64-v8a
+  ANDROID_PLATFORM: android-29
+
 jobs:
   offline-checks:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
       - name: Unpack project if needed
         run: |
           set -euo pipefail
-          echo "=== repo root ==="
           ls -la
-
           if [ -d src ] && [ -f src/misc/update/update.h ]; then
-            echo "source already at repo root"
+            echo "source at root"
             exit 0
           fi
-
-          if [ -d roblox-android-aids/src ] && [ -f roblox-android-aids/src/misc/update/update.h ]; then
-            echo "found nested roblox-android-aids/ — flattening project files only"
+          if [ -d roblox-android-aids/src ]; then
             for item in roblox-android-aids/*; do
               base=$(basename "$item")
-              case "$base" in
-                .github|.git) continue ;;
-              esac
-              if [ -e "./$base" ]; then
-                rm -rf "./$base"
-              fi
+              case "$base" in .github|.git) continue ;; esac
+              rm -rf "./$base"
               mv "$item" .
             done
             rm -rf roblox-android-aids
             exit 0
           fi
-
           ZIP=""
           for f in *.zip; do
             [ -f "$f" ] || continue
             ZIP="$f"
             break
           done
-          if [ -n "$ZIP" ]; then
-            echo "extracting: $ZIP"
-            unzip -q "$ZIP"
-            if [ -d roblox-android-aids ] && [ -f roblox-android-aids/src/misc/update/update.h ]; then
-              echo "flattening extracted tree (skip .github)"
-              for item in roblox-android-aids/*; do
-                base=$(basename "$item")
-                case "$base" in
-                  .github|.git) continue ;;
-                esac
-                if [ -e "./$base" ]; then
-                  rm -rf "./$base"
-                fi
-                mv "$item" .
-              done
-              rm -rf roblox-android-aids
-            fi
-            echo "=== after unpack ==="
-            ls -la
-            exit 0
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: no src/ and no zip"
+            exit 1
           fi
-
-          echo "ERROR: no src/ and no project zip found"
-          exit 1
+          echo "extracting $ZIP"
+          unzip -q "$ZIP"
+          if [ -d roblox-android-aids ]; then
+            for item in roblox-android-aids/*; do
+              base=$(basename "$item")
+              case "$base" in .github|.git) continue ;; esac
+              rm -rf "./$base"
+              mv "$item" .
+            done
+            rm -rf roblox-android-aids
+          fi
+          ls -la
 
       - name: Verify tree
         run: |
           set -euo pipefail
-          echo "=== verify ==="
-          ls -la
           test -d src
           test -f src/misc/update/update.h
-          test -f src/misc/update/auto_finder.h
+          test -f src/misc/update/auto_finder_init.cpp
+          test -f CMakeLists.txt
           echo "tree ok"
-
-      - name: Python syntax (optional)
-        run: |
-          set -euo pipefail
-          if [ -f requirements-dev.txt ]; then
-            python3 -m pip install -r requirements-dev.txt || true
-          else
-            echo "no requirements-dev.txt — skip pip"
-          fi
-          find . -name "*.py" -print -quit | grep -q . && python3 -m compileall -q . || echo "no python sources"
-
-      - name: Header presence
-        run: |
-          set -euo pipefail
-          test -f src/misc/update/update.h
-          test -f src/misc/update/auto_finder.h
-          test -f src/misc/update/vm.h
-          grep -q "task_scheduler" src/misc/update/update.h
-          grep -q "auto_finder" src/misc/update/auto_finder.h
-          echo "headers ok"
 
   native-arm64:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     needs: offline-checks
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          submodules: recursive
           fetch-depth: 1
 
       - name: Unpack project if needed
         run: |
           set -euo pipefail
-          if [ -d src ] && [ -f src/misc/update/update.h ]; then
+          if [ -d src ] && [ -f CMakeLists.txt ]; then
             echo "source at root"
             exit 0
           fi
@@ -149,52 +114,44 @@ jobs:
               rm -rf roblox-android-aids
             fi
           fi
-
-      - name: Check for native Makefile
-        id: has_native
-        run: |
-          if [ -f native/Makefile ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "No native/Makefile — skipping NDK build (expected for this base)."
-          fi
+          test -f CMakeLists.txt
+          test -d src
 
       - name: Cache NDK
-        if: steps.has_native.outputs.present == 'true'
         id: cache-ndk
         uses: actions/cache@v4
         with:
-          path: ${{ github.workspace }}/android-ndk
-          key: ndk-r28b-linux
+          path: ${{ env.NDK_ROOT }}
+          key: ndk-${{ env.ANDROID_NDK_VERSION }}-linux-v1
 
       - name: Install NDK
-        if: steps.has_native.outputs.present == 'true' && steps.cache-ndk.outputs.cache-hit != 'true'
+        if: steps.cache-ndk.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           curl -fsSL -o /tmp/ndk.zip \
-            "https://dl.google.com/android/repository/android-ndk-r28b-linux.zip"
-          unzip -q /tmp/ndk.zip -d ${{ github.workspace }}
-          mv ${{ github.workspace }}/android-ndk-r28b ${{ github.workspace }}/android-ndk
+            "https://dl.google.com/android/repository/android-ndk-${ANDROID_NDK_VERSION}-linux.zip"
+          unzip -q /tmp/ndk.zip -d "${{ github.workspace }}"
+          mv "${{ github.workspace }}/android-ndk-${ANDROID_NDK_VERSION}" "$NDK_ROOT"
           rm -f /tmp/ndk.zip
+          test -d "$NDK_ROOT"
 
-      - name: Build release library
-        if: steps.has_native.outputs.present == 'true'
-        env:
-          ANDROID_NDK_HOME: ${{ github.workspace }}/android-ndk
+      - name: Configure + build (CMake / NDK)
         run: |
           set -euo pipefail
-          make -C native MODE=release ARM_ENGINE=744 ARM_FULL=1 -j$(nproc)
+          export ANDROID_NDK_HOME="$NDK_ROOT"
+          cmake -S . -B build \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="$ANDROID_ABI" \
+            -DANDROID_PLATFORM="$ANDROID_PLATFORM" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          find build -name "*.so" -ls
 
       - name: Upload .so
-        if: steps.has_native.outputs.present == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: libbasalt-744-full
-          path: native/libbasalt-744-full.so
+          name: libaids_offsets-arm64
+          path: |
+            build/**/*.so
           if-no-files-found: error
           retention-days: 14
-
-      - name: Skip notice
-        if: steps.has_native.outputs.present != 'true'
-        run: echo "NDK job skipped — no native/Makefile in this tree."

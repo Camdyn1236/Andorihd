@@ -21,32 +21,51 @@ jobs:
           echo "=== repo root ==="
           ls -la
 
-          # Case 1: source already at root
           if [ -d src ] && [ -f src/misc/update/update.h ]; then
             echo "source already at repo root"
             exit 0
           fi
 
-          # Case 2: nested folder (e.g. roblox-android-aids/src)
           if [ -d roblox-android-aids/src ] && [ -f roblox-android-aids/src/misc/update/update.h ]; then
-            echo "found nested roblox-android-aids/ — flattening to root"
-            shopt -s dotglob
-            mv roblox-android-aids/* .
-            rmdir roblox-android-aids 2>/dev/null || true
+            echo "found nested roblox-android-aids/ — flattening project files only"
+            for item in roblox-android-aids/*; do
+              base=$(basename "$item")
+              case "$base" in
+                .github|.git) continue ;;
+              esac
+              if [ -e "./$base" ]; then
+                rm -rf "./$base"
+              fi
+              mv "$item" .
+            done
+            rm -rf roblox-android-aids
             exit 0
           fi
 
-          # Case 3: only a zip present
-          ZIP=$(ls *.zip 2>/dev/null | head -1 || true)
-          if [ -n "${ZIP:-}" ]; then
-            echo "extracting $ZIP"
+          ZIP=""
+          for f in *.zip; do
+            [ -f "$f" ] || continue
+            ZIP="$f"
+            break
+          done
+          if [ -n "$ZIP" ]; then
+            echo "extracting: $ZIP"
             unzip -q "$ZIP"
-            # if zip contained a single top folder, flatten it
             if [ -d roblox-android-aids ] && [ -f roblox-android-aids/src/misc/update/update.h ]; then
-              shopt -s dotglob
-              mv roblox-android-aids/* .
-              rmdir roblox-android-aids 2>/dev/null || true
+              echo "flattening extracted tree (skip .github)"
+              for item in roblox-android-aids/*; do
+                base=$(basename "$item")
+                case "$base" in
+                  .github|.git) continue ;;
+                esac
+                if [ -e "./$base" ]; then
+                  rm -rf "./$base"
+                fi
+                mv "$item" .
+              done
+              rm -rf roblox-android-aids
             fi
+            echo "=== after unpack ==="
             ls -la
             exit 0
           fi
@@ -57,7 +76,7 @@ jobs:
       - name: Verify tree
         run: |
           set -euo pipefail
-          echo "=== after unpack ==="
+          echo "=== verify ==="
           ls -la
           test -d src
           test -f src/misc/update/update.h
@@ -98,23 +117,36 @@ jobs:
       - name: Unpack project if needed
         run: |
           set -euo pipefail
-          if [ -d src ]; then
+          if [ -d src ] && [ -f src/misc/update/update.h ]; then
             echo "source at root"
             exit 0
           fi
           if [ -d roblox-android-aids/src ]; then
-            shopt -s dotglob
-            mv roblox-android-aids/* .
-            rmdir roblox-android-aids 2>/dev/null || true
+            for item in roblox-android-aids/*; do
+              base=$(basename "$item")
+              case "$base" in .github|.git) continue ;; esac
+              rm -rf "./$base"
+              mv "$item" .
+            done
+            rm -rf roblox-android-aids
             exit 0
           fi
-          ZIP=$(ls *.zip 2>/dev/null | head -1 || true)
-          if [ -n "${ZIP:-}" ]; then
+          ZIP=""
+          for f in *.zip; do
+            [ -f "$f" ] || continue
+            ZIP="$f"
+            break
+          done
+          if [ -n "$ZIP" ]; then
             unzip -q "$ZIP"
             if [ -d roblox-android-aids ]; then
-              shopt -s dotglob
-              mv roblox-android-aids/* .
-              rmdir roblox-android-aids 2>/dev/null || true
+              for item in roblox-android-aids/*; do
+                base=$(basename "$item")
+                case "$base" in .github|.git) continue ;; esac
+                rm -rf "./$base"
+                mv "$item" .
+              done
+              rm -rf roblox-android-aids
             fi
           fi
 

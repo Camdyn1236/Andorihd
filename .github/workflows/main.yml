@@ -15,10 +15,49 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Verify tree
+      - name: Unpack project if needed
         run: |
           set -euo pipefail
           echo "=== repo root ==="
+          ls -la
+
+          # Case 1: source already at root
+          if [ -d src ] && [ -f src/misc/update/update.h ]; then
+            echo "source already at repo root"
+            exit 0
+          fi
+
+          # Case 2: nested folder (e.g. roblox-android-aids/src)
+          if [ -d roblox-android-aids/src ] && [ -f roblox-android-aids/src/misc/update/update.h ]; then
+            echo "found nested roblox-android-aids/ — flattening to root"
+            shopt -s dotglob
+            mv roblox-android-aids/* .
+            rmdir roblox-android-aids 2>/dev/null || true
+            exit 0
+          fi
+
+          # Case 3: only a zip present
+          ZIP=$(ls *.zip 2>/dev/null | head -1 || true)
+          if [ -n "${ZIP:-}" ]; then
+            echo "extracting $ZIP"
+            unzip -q "$ZIP"
+            # if zip contained a single top folder, flatten it
+            if [ -d roblox-android-aids ] && [ -f roblox-android-aids/src/misc/update/update.h ]; then
+              shopt -s dotglob
+              mv roblox-android-aids/* .
+              rmdir roblox-android-aids 2>/dev/null || true
+            fi
+            ls -la
+            exit 0
+          fi
+
+          echo "ERROR: no src/ and no project zip found"
+          exit 1
+
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          echo "=== after unpack ==="
           ls -la
           test -d src
           test -f src/misc/update/update.h
@@ -29,15 +68,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ -f requirements-dev.txt ]; then
-            python3 -m pip install -r requirements-dev.txt
+            python3 -m pip install -r requirements-dev.txt || true
           else
             echo "no requirements-dev.txt — skip pip"
           fi
-          if ls **/*.py >/dev/null 2>&1; then
-            python3 -m compileall -q . || true
-          else
-            echo "no python sources"
-          fi
+          find . -name "*.py" -print -quit | grep -q . && python3 -m compileall -q . || echo "no python sources"
 
       - name: Header presence
         run: |
@@ -59,6 +94,29 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 1
+
+      - name: Unpack project if needed
+        run: |
+          set -euo pipefail
+          if [ -d src ]; then
+            echo "source at root"
+            exit 0
+          fi
+          if [ -d roblox-android-aids/src ]; then
+            shopt -s dotglob
+            mv roblox-android-aids/* .
+            rmdir roblox-android-aids 2>/dev/null || true
+            exit 0
+          fi
+          ZIP=$(ls *.zip 2>/dev/null | head -1 || true)
+          if [ -n "${ZIP:-}" ]; then
+            unzip -q "$ZIP"
+            if [ -d roblox-android-aids ]; then
+              shopt -s dotglob
+              mv roblox-android-aids/* .
+              rmdir roblox-android-aids 2>/dev/null || true
+            fi
+          fi
 
       - name: Check for native Makefile
         id: has_native

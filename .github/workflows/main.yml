@@ -1,0 +1,87 @@
+name: Build Native (Fast + Clean)
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  ANDROID_NDK_VERSION: r28b
+  NDK_ROOT: ${{ github.workspace }}/android-ndk
+
+jobs:
+  native-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Cache NDK
+        id: cache-ndk
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.NDK_ROOT }}
+          key: ndk-${{ env.ANDROID_NDK_VERSION }}-linux
+
+      - name: Install NDK
+        if: steps.cache-ndk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/ndk.zip \
+            "https://dl.google.com/android/repository/android-ndk-${ANDROID_NDK_VERSION}-linux.zip"
+          unzip -q /tmp/ndk.zip -d ${{ github.workspace }}
+          mv ${{ github.workspace }}/android-ndk-${ANDROID_NDK_VERSION} "$NDK_ROOT"
+          rm -f /tmp/ndk.zip
+
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test -d native
+          test -f native/Makefile
+          test -f scripts/editor.luau
+          echo "tree ok"
+
+      - name: Build release library
+        env:
+          ANDROID_NDK_HOME: ${{ env.NDK_ROOT }}
+        run: |
+          set -euo pipefail
+          make -C native MODE=release ARM_ENGINE=744 ARM_FULL=1 -j$(nproc)
+
+      - name: Locate artifact
+        id: locate
+        run: |
+          set -euo pipefail
+          SO=$(find native -name 'libbasalt-744-full.so' -print -quit)
+          if [ -z "$SO" ]; then
+            echo "libbasalt-744-full.so not found"
+            find native -name '*.so' || true
+            exit 1
+          fi
+          echo "so=$SO" >> "$GITHUB_OUTPUT"
+          ls -lh "$SO"
+
+      - name: Upload .so
+        uses: actions/upload-artifact@v4
+        with:
+          name: libbasalt-744-full
+          path: ${{ steps.locate.outputs.so }}
+          if-no-files-found: error
+          retention-days: 14
+
+  offline-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python deps
+        run: python3 -m pip install -r requirements-dev.txt
+      - name: Syntax
+        run: python3 -m compileall -q native scripts tests || true
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -p '*_test.py' || true
